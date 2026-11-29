@@ -3,6 +3,13 @@ on:
   schedule:
     - cron: '0 3 * * *'
     - cron: '0 14 * * *'
+  workflow_dispatch:
+    inputs:
+      language:
+        description: 'Language for immediate test'
+        type: choice
+        options: [ja, en]
+        default: ja
 permissions:
   contents: read
 concurrency:
@@ -18,6 +25,7 @@ jobs:
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           SLOT: ${{ github.event.schedule }}
+          LANGUAGE: ${{ inputs.language }}
         run: |
           python3 - <<'PY'
           import os, json, urllib.request, datetime
@@ -39,9 +47,10 @@ jobs:
           en=["Explore software designed for AV workflows.","Looking for Stream Deck video and audio cue playback?","Discover tools for live events and streaming.","Explore practical software from Studio Iris.","Meet Stream Deck Cue Player for media playback.","Looking for tools to support event production?","Discover the Studio Iris software shop."]
           now=datetime.datetime.now(datetime.timezone.utc)
           slot=os.environ["SLOT"]
-          expected=3 if slot=="0 3 * * *" else 14
-          if now.hour!=expected:
-              raise SystemExit("Delayed run; skipping to avoid wrong posting time")
+          if slot not in ("0 3 * * *","0 14 * * *",""):
+              raise SystemExit("Unknown schedule")
+          expected=3 if slot=="0 3 * * *" or (not slot and os.environ.get("LANGUAGE")=="ja") else 14
+          print("Posting slot:",expected,"UTC; actual:",now.isoformat())
           messages=ja if expected==3 else en
           post=messages[now.date().toordinal()%len(messages)]+"\nhttps://studioiris-27abm.stores.jp/"
           q='mutation { createPost(input: {text: '+json.dumps(post,ensure_ascii=False)+', channelId: '+json.dumps(matches[0])+', schedulingType: automatic, mode: shareNow}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
