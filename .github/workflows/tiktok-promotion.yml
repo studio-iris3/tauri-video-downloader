@@ -1,5 +1,8 @@
 name: Studio Iris TikTok Promotion
 on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/tiktok-promotion.yml']
   workflow_dispatch:
     inputs:
       video_url:
@@ -17,15 +20,15 @@ concurrency:
   cancel-in-progress: false
 jobs:
   publish:
-    if: github.run_attempt == 1
+    if: github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || github.run_number == 1)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Validate and publish
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
-          VIDEO_URL: ${{ inputs.video_url }}
-          PUBLISH: ${{ inputs.publish }}
+          VIDEO_URL: ${{ inputs.video_url || 'https://raw.githubusercontent.com/studio-iris3/tauri-video-downloader/main/Cue_Player_TikTok.mp4' }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
           python3 - <<'PY'
           import os,json,urllib.request,urllib.parse
@@ -51,7 +54,7 @@ jobs:
           print("TikTok channel and MP4 validated")
           if os.environ["PUBLISH"]!="true":
               raise SystemExit(0)
-          caption="動画・音声・静止画を、出したい瞬間に。Stream Deck Cue Player。Mac・Windows対応、72時間試用。 #StreamDeck #OBS #映像制作 #ライブ配信"
+          caption="本番中、まだマウスで素材を探していませんか？ 動画・音声・静止画を出したい瞬間に。Stream Deck Cue Player。Mac・Windows対応、72時間試用。 https://studioiris-27abm.stores.jp/ #StreamDeck #OBS #映像制作 #ライブ配信"
           q='mutation { createPost(input: {text: '+json.dumps(caption,ensure_ascii=False)+', channelId: '+json.dumps(channels[0]["id"])+', schedulingType: automatic, mode: shareNow, aiAssisted: true, metadata: {tiktok: {isAiGenerated: true}}, assets: [{video: {url: '+json.dumps(url)+'}}]}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
           result=query(q)["createPost"]
           if not result.get("post"):
