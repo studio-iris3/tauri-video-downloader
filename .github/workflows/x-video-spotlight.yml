@@ -1,0 +1,63 @@
+name: Studio Iris X Video Spotlight
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/x-video-spotlight.yml']
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: Public HTTPS URL of approved MP4
+        required: true
+        type: string
+      publish:
+        description: Publish immediately (otherwise validate only)
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: studio-iris-x-video
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || github.run_number == 1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate and publish
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          VIDEO_URL: ${{ inputs.video_url || 'https://raw.githubusercontent.com/studio-iris3/tauri-video-downloader/main/Cue_Player_TikTok.mp4' }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
+        run: |
+          python3 - <<'PY'
+          import os,json,urllib.request,urllib.parse
+          def query(q):
+              req=urllib.request.Request("https://api.buffer.com",data=json.dumps({"query":q}).encode(),headers={"Authorization":"Bearer "+os.environ["BUFFER_API_KEY"],"Content-Type":"application/json"})
+              with urllib.request.urlopen(req,timeout=30) as response:
+                  d=json.load(response)
+              if d.get("errors"):
+                  raise SystemExit("Buffer GraphQL error: "+str([e.get("message") for e in d["errors"]])[:1000])
+              return d["data"]
+          channels=[]
+          for org in query("query { account { organizations { id } } }")["account"]["organizations"]:
+              channels.extend(c for c in query("query { channels(input: {organizationId: "+json.dumps(org["id"])+"}) { id name service } }")["channels"] if c["service"].lower() in ("twitter","x") and c["name"].strip().lower().lstrip("@")=="studioirissyo")
+          if len(channels)!=1:
+              raise SystemExit("Expected exactly one X channel; no post created")
+          url=os.environ["VIDEO_URL"]
+          if urllib.parse.urlsplit(url).scheme!="https":
+              raise SystemExit("HTTPS video required")
+          with urllib.request.urlopen(urllib.request.Request(url,headers={"Range":"bytes=0-31"}),timeout=30) as response:
+              header=response.read(32)
+          if b"ftyp" not in header:
+              raise SystemExit("MP4 validation failed")
+          print("X channel and MP4 validated")
+          if os.environ["PUBLISH"]!="true":
+              raise SystemExit(0)
+          caption="本番中、素材を探す時間を減らしたい。\n動画・音声・静止画を、出したい瞬間に。\nStream Deck Cue Playerは単体でも使えます。Mac・Windows対応、72時間試用。\nhttps://studioiris-27abm.stores.jp/\n#StreamDeck #ライブ配信"
+          q='mutation { createPost(input: {text: '+json.dumps(caption,ensure_ascii=False)+', channelId: '+json.dumps(channels[0]["id"])+', schedulingType: automatic, mode: shareNow, assets: [{video: {url: '+json.dumps(url)+'}}]}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
+          result=query(q)["createPost"]
+          if not result.get("post"):
+              raise SystemExit("Buffer rejected post: "+str(result.get("message","unknown"))[:500])
+          print("Buffer accepted post:",result["post"]["id"])
+          PY
