@@ -77,7 +77,7 @@ jobs:
               print("Unexpected TikTok channel count")
           failed=len(tiktok)!=1
           for platform,channel in targets:
-              extra=", aiAssisted: true, metadata: {tiktok: {isAiGenerated: true}}" if platform=="TikTok" else ""
+              extra=", aiAssisted: true, metadata: {tiktok: {isAiGenerated: true, isBrandOrganic: true}}" if platform=="TikTok" else ""
               q='mutation { createPost(input: {text: '+json.dumps(post,ensure_ascii=False)+', channelId: '+json.dumps(channel)+', schedulingType: automatic, mode: shareNow'+extra+', assets: [{video: {url: '+json.dumps(url)+'}}]}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
               try:
                   result=query(q)["createPost"]
