@@ -46,8 +46,15 @@ jobs:
                       tiktok.append(c["id"])
           if len(matches)!=1:
               raise SystemExit("Unexpected channel")
-          ja=["映像・音響の現場で使うソフトウェアをお探しの方へ。","Stream Deckで動画や音声を操作したい方へ。","配信やイベントの素材再生をもっと便利に。","現場の作業に役立つアプリを紹介しています。","動画・音声のポン出しにStream Deck Cue Player。","イベントの再生操作を見直してみませんか。","Studio Irisのソフトウェアをご覧ください。"]
-          en=["Explore software designed for AV workflows.","Looking for Stream Deck video and audio cue playback?","Discover tools for live events and streaming.","Explore practical software from Studio Iris.","Meet Stream Deck Cue Player for media playback.","Looking for tools to support event production?","Discover the Studio Iris software shop."]
+          en=[
+              "Roll an opening clip, play walk-on music, or show a holding slide.",
+              "Line up your video, audio and still-image cues before the show.",
+              "Trigger media at the right moment in your OBS live production.",
+              "Cue video, audio and still images from one desktop app.",
+              "Have a Stream Deck? Assign cue controls to physical keys.",
+              "Check your own media and OBS setup before buying.",
+              "Run media cues on your computer, even without a Stream Deck."
+          ]
           now=datetime.datetime.now(datetime.timezone.utc)
           slot=os.environ["SLOT"]
           if slot not in ("0 3 * * *","0 14 * * *",""):
@@ -57,19 +64,25 @@ jobs:
           day=now.date().toordinal()
           if expected==3:
               filename,caption=[
-                  ("Cue_Player_Speed_Promo_JA_Final.mp4","出したい瞬間に、出せ。動画・音声・静止画をワンタッチでポン出し。"),
-                  ("Cue_Player_Operation_Vertical_JA.mp4","実際の操作画面をご紹介。配信やイベントの素材再生をもっと便利に。"),
-                  ("Cue_Player_TikTok.mp4","Stream Deck Cue Playerで映像・音声の再生をスマートに。")
+                  ("Cue_Player_Speed_Promo_JA_Final.mp4","開演映像・登壇BGMを、出したい瞬間にポン出し。"),
+                  ("Cue_Player_Operation_Vertical_JA.mp4","OBS配信の動画・音声・静止画を、操作画面でキュー順に再生。"),
+                  ("Cue_Player_TikTok.mp4","Stream Deck Cue Playerで素材再生。Stream Deckなしでも操作できます。")
               ][day%3]
-              caption+=" Windows / Mac対応。72時間試用。 #StreamDeck #OBS #ライブ配信"
+              caption+=" Mac/Win対応。72時間無料で動作確認。 #OBS #StreamDeck #ポン出し"
           else:
               filename="Cue_Player_Speed_Promo_EN.mp4"
-              caption=en[day%len(en)]+" Video, audio and stills. Windows & Mac. Try it for 72 hours. #StreamDeck #OBS #LiveProduction"
+              caption="Cue Player: "+en[day%len(en)]+" Mac/Windows. Free 72h trial. #OBS #StreamDeck"
           url="https://raw.githubusercontent.com/studio-iris3/tauri-video-downloader/main/"+filename
           with urllib.request.urlopen(urllib.request.Request(url,headers={"Range":"bytes=0-31"}),timeout=30) as response:
               if b"ftyp" not in response.read(32):
                   raise SystemExit("MP4 validation failed")
-          post=caption+" https://studioiris-27abm.stores.jp/"
+          trial_url="https://studioiris-27abm.stores.jp/items/6b04e690902784bc95506675"
+          content_tag={
+              "Cue_Player_Speed_Promo_JA_Final.mp4":"ja_speed",
+              "Cue_Player_Operation_Vertical_JA.mp4":"ja_ops",
+              "Cue_Player_TikTok.mp4":"ja_tiktok",
+              "Cue_Player_Speed_Promo_EN.mp4":"en_speed"
+          }[filename]
           targets=[("X",matches[0])]
           if len(tiktok)==1:
               targets.append(("TikTok",tiktok[0]))
@@ -77,6 +90,12 @@ jobs:
               print("Unexpected TikTok channel count")
           failed=len(tiktok)!=1
           for platform,channel in targets:
+              # Tag the destination separately for each platform and video; do not change scheduling.
+              link=trial_url+"?utm_source="+platform.lower()+"&utm_medium=social&utm_campaign=cue_trial&utm_content="+content_tag
+              post=caption+" "+link
+              if platform=="TikTok":
+                  # Caption URLs may be plain text; include a way to locate the free trial by name.
+                  post+=("\nSTORES「Studio Iris」で72時間無料体験。" if expected==3 else "\nFind Studio Iris on STORES and choose the free 72-hour trial.")
               extra=", aiAssisted: true, metadata: {tiktok: {isAiGenerated: true, isBrandOrganic: true}}" if platform=="TikTok" else ""
               q='mutation { createPost(input: {text: '+json.dumps(post,ensure_ascii=False)+', channelId: '+json.dumps(channel)+', schedulingType: automatic, mode: shareNow'+extra+', assets: [{video: {url: '+json.dumps(url)+'}}]}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
               try:
