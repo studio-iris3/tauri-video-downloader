@@ -1,111 +1,199 @@
 name: Studio Iris Daily Promotion
 on:
   schedule:
-    - cron: '0 3 * * *'
-    - cron: '0 14 * * *'
+    - cron: '13 0,6,12,18 * * *'
   workflow_dispatch:
-    inputs:
-      language:
-        description: 'Language for immediate test'
-        type: choice
-        options: [ja, en]
-        default: ja
+    # Manual runs only preview; scheduled runs fill the future queue.
 permissions:
   contents: read
 concurrency:
   group: studio-iris-daily-promotion
   cancel-in-progress: false
 jobs:
-  publish:
+  reserve:
     if: github.run_attempt == 1
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
-      - name: Publish daily promotion
+      - name: Reserve future promotion slots via Buffer
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
-          SLOT: ${{ github.event.schedule }}
-          LANGUAGE: ${{ inputs.language }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
-          python3 - <<'PY'
-          import os, json, urllib.request, datetime
+          python3 - <<'PYCODE'
+          import datetime as dt
+          import json
+          import os
+          import urllib.error
+          import urllib.request
+          
+          UTC = dt.timezone.utc
+          START = dt.datetime(2027, 1, 1, tzinfo=UTC)
+          TRIAL = "https://studioiris-27abm.stores.jp/items/6b04e690902784bc95506675"
+          RAW = "https://raw.githubusercontent.com/studio-iris3/tauri-video-downloader/main/"
+          JP = [
+              ("Cue_Player_Quick_Cue_JA.mp4", "cue", "本番中、まだ素材を探していますか？ 動画・音声・静止画をキューに並べて再生。"),
+              ("Cue_Player_Quick_Fade_JA.mp4", "fade", "開演映像やBGMの切り替えに。素材ごとに映像と音声のフェードを設定。"),
+              ("Cue_Player_Quick_OBS_JA.mp4", "obs", "OBS配信の素材をポン出し。Stream Deckなしでもアプリからキューを操作。"),
+          ]
+          EN = ("Cue_Player_Speed_Promo_EN.mp4", "en_speed", "Cue media when you need it. Video, audio and still images in one app.")
+          STATUSES = "scheduled, sending, sent, error, needs_approval, draft"
+          
+          def literal(value):
+              return json.dumps(value, ensure_ascii=False)
+          
+          def iso(value):
+              return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+          
+          def parse(value):
+              return dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+          
+          def slots(now):
+              # Only future slots. Never backfill or publish immediately after a delay.
+              for delta in range(4):
+                  day = now.date() + dt.timedelta(days=delta)
+                  for hour in (3, 14):
+                      due = dt.datetime.combine(day, dt.time(hour), UTC)
+                      if due >= START and now + dt.timedelta(minutes=45) <= due <= now + dt.timedelta(hours=48):
+                          yield due
+          
+          def creative(due):
+              ordinal = due.date().toordinal()
+              if due.hour == 14 and ordinal % 2 == 0:
+                  return EN
+              return JP[(ordinal + (1 if due.hour == 14 else 0)) % len(JP)]
+          
+          def compose(platform, due):
+              filename, tag, hook = creative(due)
+              marker = due.strftime("%Y%m%d_%H")
+              link = TRIAL + "?utm_source=" + platform.lower() + "&utm_medium=social&utm_campaign=cue_trial&utm_content=" + tag + "_" + marker
+              if tag == "en_speed":
+                  caption = hook + " Free 72h trial. #OBS #StreamDeck"
+                  if platform == "TikTok":
+                      caption += "\nFind Studio Iris on STORES."
+              else:
+                  caption = hook + " 72時間無料体験。 #OBS #ポン出し"
+                  if platform == "TikTok":
+                      caption += "\nSTORES「Studio Iris」で検索。"
+              return filename, caption + " " + link, marker
+          
           def query(q):
               req = urllib.request.Request("https://api.buffer.com", data=json.dumps({"query":q}).encode(), headers={"Authorization":"Bearer "+os.environ["BUFFER_API_KEY"],"Content-Type":"application/json"})
-              with urllib.request.urlopen(req,timeout=30) as r:
-                  d=json.load(r)
-              if d.get("errors") or not d.get("data"):
-                  raise SystemExit("Buffer query failed")
-              return d["data"]
-          matches=[]
-          tiktok=[]
-          for org in query("query { account { organizations { id } } }")["account"]["organizations"]:
-              for c in query("query { channels(input: {organizationId: "+json.dumps(org["id"])+"}) { id name service } }")["channels"]:
-                  if c["name"].strip().lower().lstrip("@")=="studioirissyo" and c["service"].lower() in ("twitter","x"):
-                      matches.append(c["id"])
-                  if c["service"].lower()=="tiktok":
-                      tiktok.append(c["id"])
-          if len(matches)!=1:
-              raise SystemExit("Unexpected channel")
-          en=[
-              "Roll an opening clip, play walk-on music, or show a holding slide.",
-              "Line up your video, audio and still-image cues before the show.",
-              "Trigger media at the right moment in your OBS live production.",
-              "Cue video, audio and still images from one desktop app.",
-              "Have a Stream Deck? Assign cue controls to physical keys.",
-              "Check your own media and OBS setup before buying.",
-              "Run media cues on your computer, even without a Stream Deck."
-          ]
-          now=datetime.datetime.now(datetime.timezone.utc)
-          slot=os.environ["SLOT"]
-          if slot not in ("0 3 * * *","0 14 * * *",""):
-              raise SystemExit("Unknown schedule")
-          expected=3 if slot=="0 3 * * *" or (not slot and os.environ.get("LANGUAGE")=="ja") else 14
-          print("Posting slot:",expected,"UTC; actual:",now.isoformat())
-          day=now.date().toordinal()
-          if expected==3:
-              filename,caption=[
-                  ("Cue_Player_Speed_Promo_JA_Final.mp4","開演映像・登壇BGMを、出したい瞬間にポン出し。"),
-                  ("Cue_Player_Operation_Vertical_JA.mp4","OBS配信の動画・音声・静止画を、操作画面でキュー順に再生。"),
-                  ("Cue_Player_TikTok.mp4","Stream Deck Cue Playerで素材再生。Stream Deckなしでも操作できます。")
-              ][day%3]
-              caption+=" Mac/Win対応。72時間無料で動作確認。 #OBS #StreamDeck #ポン出し"
-          else:
-              filename="Cue_Player_Speed_Promo_EN.mp4"
-              caption="Cue Player: "+en[day%len(en)]+" Mac/Windows. Free 72h trial. #OBS #StreamDeck"
-          url="https://raw.githubusercontent.com/studio-iris3/tauri-video-downloader/main/"+filename
-          with urllib.request.urlopen(urllib.request.Request(url,headers={"Range":"bytes=0-31"}),timeout=30) as response:
-              if b"ftyp" not in response.read(32):
-                  raise SystemExit("MP4 validation failed")
-          trial_url="https://studioiris-27abm.stores.jp/items/6b04e690902784bc95506675"
-          content_tag={
-              "Cue_Player_Speed_Promo_JA_Final.mp4":"ja_speed",
-              "Cue_Player_Operation_Vertical_JA.mp4":"ja_ops",
-              "Cue_Player_TikTok.mp4":"ja_tiktok",
-              "Cue_Player_Speed_Promo_EN.mp4":"en_speed"
-          }[filename]
-          targets=[("X",matches[0])]
-          if len(tiktok)==1:
-              targets.append(("TikTok",tiktok[0]))
-          else:
-              print("Unexpected TikTok channel count")
-          failed=len(tiktok)!=1
-          for platform,channel in targets:
-              # Tag the destination separately for each platform and video; do not change scheduling.
-              link=trial_url+"?utm_source="+platform.lower()+"&utm_medium=social&utm_campaign=cue_trial&utm_content="+content_tag
-              post=caption+" "+link
-              if platform=="TikTok":
-                  # Caption URLs may be plain text; include a way to locate the free trial by name.
-                  post+=("\nSTORES「Studio Iris」で72時間無料体験。" if expected==3 else "\nFind Studio Iris on STORES and choose the free 72-hour trial.")
-              extra=", aiAssisted: true, metadata: {tiktok: {isAiGenerated: true, isBrandOrganic: true}}" if platform=="TikTok" else ""
-              q='mutation { createPost(input: {text: '+json.dumps(post,ensure_ascii=False)+', channelId: '+json.dumps(channel)+', schedulingType: automatic, mode: shareNow'+extra+', assets: [{video: {url: '+json.dumps(url)+'}}]}) { ... on PostActionSuccess { post { id } } ... on MutationError { message } } }'
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  data = json.load(response)
+              if data.get("errors") or not data.get("data"):
+                  raise RuntimeError("Buffer GraphQL query failed")
+              return data["data"]
+          
+          def channels():
+              found = {"X": [], "TikTok": []}
+              for org in query("query { account { organizations { id } } }")["account"]["organizations"]:
+                  q = "query { channels(input: {organizationId: "+literal(org["id"])+"}) { id name service isQueuePaused isDisconnected isLocked } }"
+                  for c in query(q)["channels"]:
+                      name = c["name"].strip().lower().lstrip("@")
+                      service = c["service"].lower()
+                      if name == "studioirissyo" and service in ("twitter","x"):
+                          found["X"].append((org["id"],c))
+                      if name == "iris_3_siri" and service == "tiktok":
+                          found["TikTok"].append((org["id"],c))
+              return found
+          
+          def existing(org, channel, start, end):
+              result = []
+              cursor = None
+              seen = set()
+              # Include errored or pending posts: never silently repost them.
+              for _ in range(25):
+                  after = ", after: "+literal(cursor) if cursor else ""
+                  q = "query { posts(first: 100"+after+", input: { organizationId: "+literal(org)+", filter: { channelIds: ["+literal(channel)+"], status: ["+STATUSES+"], dueAt: { start: "+literal(iso(start))+", end: "+literal(iso(end))+" } } }) { edges { node { id dueAt status text } } pageInfo { hasNextPage endCursor } } }"
+                  page = query(q)["posts"]
+                  result.extend(edge["node"] for edge in page["edges"])
+                  if not page["pageInfo"]["hasNextPage"]:
+                      return result
+                  cursor = page["pageInfo"]["endCursor"]
+                  if not cursor or cursor in seen:
+                      raise RuntimeError("Buffer pagination invalid")
+                  seen.add(cursor)
+              raise RuntimeError("Buffer history incomplete; no writes")
+          
+          def matching(posts, due, marker):
+              return [p for p in posts if (p.get("dueAt") and abs((parse(p["dueAt"]) - due).total_seconds()) <= 120) or (marker in (p.get("text") or "") and "utm_campaign=cue_trial" in p.get("text",""))]
+          
+          def validate_media(filename):
+              req = urllib.request.Request(RAW+filename, headers={"Range":"bytes=0-31"})
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  if b"ftyp" not in response.read(32):
+                      raise RuntimeError("MP4 validation failed")
+          
+          def book(channel, platform, due, filename, caption):
+              extra = ", aiAssisted: true, metadata: {tiktok: {isAiGenerated: true, isBrandOrganic: true}}" if platform == "TikTok" else ""
+              q = "mutation { createPost(input: {text: "+literal(caption)+", channelId: "+literal(channel)+", schedulingType: automatic, mode: customScheduled, dueAt: "+literal(iso(due))+extra+", assets: [{video: {url: "+literal(RAW+filename)+"}}]}) { ... on PostActionSuccess { post { id dueAt status } } ... on MutationError { message } } }"
+              result = query(q)["createPost"]
+              if not result.get("post"):
+                  # Do not print returned error body, which may include sensitive details.
+                  raise RuntimeError("Buffer rejected reservation; consult Buffer")
+              return result["post"]
+          
+          def main():
+              now = dt.datetime.now(UTC)
+              dry = os.environ.get("DRY_RUN") == "true"
+              due_slots = list(slots(now))
+              print("Reservation check (UTC):",iso(now),"; future slots:",len(due_slots),"; dry run:",dry)
+              if not due_slots:
+                  return
               try:
-                  result=query(q)["createPost"]
-                  if not result.get("post"):
-                      raise ValueError(str(result.get("message","unknown"))[:300])
-                  print(platform,"Buffer accepted post:",result["post"]["id"],filename)
-              except (Exception,SystemExit) as exc:
-                  failed=True
-                  print(platform,"Buffer rejected post:",str(exc)[:300])
-          if failed:
-              raise SystemExit("One or more channels failed; do not retry successful posts")
-          PY
+                  found = channels()
+              except Exception as exc:
+                  raise SystemExit("Channel lookup failed; no writes ("+type(exc).__name__+")")
+              failed = False
+              for platform, candidates in found.items():
+                  if len(candidates) != 1:
+                      print(platform,"expected exactly one matching channel; no writes")
+                      failed = True
+                      continue
+                  org,c = candidates[0]
+                  if c["isQueuePaused"] or c["isDisconnected"] or c["isLocked"]:
+                      print(platform,"channel paused, disconnected or locked; no writes")
+                      failed = True
+                      continue
+                  channel = c["id"]
+                  try:
+                      # Query a wide window to catch moved reservations as well as exact slots.
+                      history = existing(org,channel,due_slots[0]-dt.timedelta(days=2),due_slots[-1]+dt.timedelta(days=7))
+                  except Exception as exc:
+                      print(platform,"history unavailable; no writes",type(exc).__name__)
+                      failed = True
+                      continue
+                  for due in due_slots:
+                      filename, caption, marker = compose(platform,due)
+                      print(platform,"Posting slot:",due.hour,"UTC",iso(due),"video:",filename)
+                      if due < dt.datetime.now(UTC)+dt.timedelta(minutes=30):
+                          print(platform,"slot too close; skip, no backfill")
+                          continue
+                      matches = matching(history,due,marker)
+                      if matches:
+                          print(platform,"existing reservation; skip",[(p["id"],p["status"]) for p in matches])
+                          if len(matches)>1 or any(p["status"] in ("error","draft","needs_approval") for p in matches):
+                              failed = True
+                          continue
+                      if dry:
+                          print(platform,"would reserve; no changes")
+                          continue
+                      try:
+                          validate_media(filename)
+                          post = book(channel,platform,due,filename,caption)
+                          print(platform,"Buffer accepted reservation:",post["id"],"status:",post.get("status"),"due:",post.get("dueAt"),"video:",filename)
+                          history.append({"id":post["id"],"status":post.get("status"),"dueAt":post.get("dueAt"),"text":caption})
+                          if not post.get("dueAt") or abs((parse(post["dueAt"])-due).total_seconds())>120 or post.get("status") not in ("scheduled","sending","sent"):
+                              raise RuntimeError("Reservation mismatch; inspect Buffer")
+                      except Exception as exc:
+                          print(platform,"Buffer rejected/uncertain; stop this channel",type(exc).__name__)
+                          failed = True
+                          # No repeated mutation in this run after rejection or uncertain response.
+                          break
+              if failed:
+                  raise SystemExit("One or more reservations need review. Successful posts were not retried.")
+          
+          if __name__ == "__main__":
+              main()
+          PYCODE
